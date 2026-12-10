@@ -56,8 +56,10 @@
     <label>From <input type="date" id="evalFrom"></label>
     <label>Through <input type="date" id="evalTo"></label>
     <button type="button" class="btn" id="evalReset">All dates</button>
-    <button type="button" class="btn" id="evalImport">Merge JSON</button>
+    <button type="button" class="btn" id="evalImport">Load JSON</button>
+    <input id="evalFile" type="file" accept=".json,application/json" hidden>
   </div>
+  <p id="evalFileStatus" class="eval-note" role="status">Load one trade JSON file to start.</p>
   <p id="evalCoverage" class="eval-note" role="status"></p>
   <div class="eval-grid eval-stats" id="evalStats"></div>
   <div class="eval-grid">
@@ -242,6 +244,8 @@ for (const [id, step] of [['prev', -1], ['next', 1]]) {
  };
 }
 </script><script>
+let evaluationRows = [];
+let evaluationFileName = '';
 const evalTime = /^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/;
 const evalDate = /^\d{4}-\d{2}-\d{2}$/;
 const evalMoney = n => Number.isFinite(n)
@@ -327,16 +331,16 @@ function evalTradeRows(trades, winning, swing, hasEquity) {
 function renderEvaluation() {
   const stage = $('evalStage');
   const selectedStage = stage.value;
-  const stages = [...new Set(entries.map(row => row.stage).filter(Boolean))].sort();
+  const stages = [...new Set(evaluationRows.map(row => row.stage).filter(Boolean))].sort();
   stage.replaceChildren(new Option('All stages', ''), ...stages.map(name => new Option(name, name)));
   if (stages.includes(selectedStage)) stage.value = selectedStage;
   const from = $('evalFrom').value;
   const to = $('evalTo').value;
-  const rows = entries.filter(row => (!stage.value || row.stage === stage.value) &&
+  const rows = evaluationRows.filter(row => (!stage.value || row.stage === stage.value) &&
     (!from || row.tradeDate >= from) && (!to || row.tradeDate <= to));
   let completeDays = 0;
   const trades = rows.flatMap(row => {
-    const records = Array.isArray(row.timedTrades) ? row.timedTrades : timedSeed[row.tradeDate] ?? [];
+    const records = Array.isArray(row.timedTrades) ? row.timedTrades : [];
     const usable = records.filter(t => t && (Number.isFinite(t.grossPnl) || Number.isFinite(t.netPnl)));
     if (usable.length && usable.length === row.trades) completeDays++;
     return usable.map(t => ({
@@ -360,10 +364,10 @@ function renderEvaluation() {
   const profit = evalTradeRows(wins, true, up, hasEquity);
   const loss = evalTradeRows(losses, false, down, hasEquity);
 
-  $('evalCoverage').textContent = from && to && from > to ? 'Choose a through date on or after the start date.'
+  $('evalCoverage').textContent = !evaluationRows.length ? '' : from && to && from > to ? 'Choose a through date on or after the start date.'
     : trades.length ? trades.length + ' closed-trade records · ' + completeDays + ' of ' + rows.length +
       ' selected days have details matching their saved trade count.'
-    : 'No closed-trade details in this selection. Merge a JSON file with timedTrades to populate the analysis.';
+    : 'No closed trades match these filters.';
   const basis = allGross ? 'Gross' : allNet ? 'Net' : 'Reported';
   const metrics = [
     ['Trades analyzed', trades.length],
@@ -441,11 +445,31 @@ $('evalReset').onclick = () => {
   $('evalFrom').value = $('evalTo').value = '';
   renderEvaluation();
 };
-$('evalImport').onclick = () => $('file').click();
-const renderJournal = render;
-render = function () {
-  renderJournal();
-  if (!$('evaluationPage').hidden) renderEvaluation();
+$('evalImport').onclick = () => $('evalFile').click();
+$('evalFile').onchange = async event => {
+  const input = event.currentTarget;
+  const file = input.files[0];
+  if (!file) return;
+  $('evalImport').disabled = true;
+  try {
+    const rows = validateRows(JSON.parse(await file.text()));
+    const hasTrades = rows.some(row => Array.isArray(row.timedTrades) &&
+      row.timedTrades.some(trade => trade &&
+        (Number.isFinite(trade.grossPnl) || Number.isFinite(trade.netPnl))));
+    if (!hasTrades) throw Error('The file needs individual closed-trade records.');
+    evaluationRows = rows;
+    evaluationFileName = file.name;
+    $('evalStage').value = '';
+    $('evalFrom').value = $('evalTo').value = '';
+    renderEvaluation();
+    $('evalFileStatus').textContent = 'Analyzing ' + evaluationFileName;
+  } catch (error) {
+    $('evalFileStatus').textContent = 'Could not load ' + file.name + '. ' + error.message +
+      (evaluationFileName ? ' Still analyzing ' + evaluationFileName + '.' : '');
+  } finally {
+    input.value = '';
+    $('evalImport').disabled = false;
+  }
 };
 window.addEventListener('hashchange', switchJournalPage);
 switchJournalPage();

@@ -19,6 +19,16 @@
 .eval-filters label{display:grid;gap:6px;color:#b5c0d1;font-size:.85rem}
 .eval-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:14px 0}
 .eval-card{padding:16px;background:var(--panel);border:1px solid var(--line);border-radius:12px}
+.eval-history-card{min-width:0}
+.eval-history-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
+.eval-history-head strong{font-variant-numeric:tabular-nums}
+.eval-history-plot{min-height:80px;color:#b5c0d1;line-height:1.55}
+.eval-history-plot svg{display:block;width:100%;height:auto}
+.eval-history-plot svg text{fill:#b5c0d1;font-size:16px;font-variant-numeric:tabular-nums}
+.eval-history-grid{stroke:#536174;stroke-dasharray:2 4}
+.eval-history-zero{stroke:#8996a8}
+.eval-history-gain{fill:#45d6a1}
+.eval-history-loss{fill:#ff7585}
 .eval-card h2{margin:0 0 14px;font-size:1.15rem}
 .eval-stats{grid-template-columns:repeat(auto-fit,minmax(132px,1fr))}
 .eval-stats small{display:block;color:#b5c0d1;margin-bottom:6px}
@@ -69,6 +79,16 @@
   <div class="eval-grid">
     <section class="eval-card"><h2>Trade outcomes</h2><div class="eval-pie-layout"><div id="evalPie" class="eval-pie" aria-hidden="true"></div><ul id="evalLegend"></ul></div></section>
     <section class="eval-card"><h2>Winning vs. losing P&amp;L</h2><div id="evalBars"></div></section>
+  </div>
+  <div class="eval-grid">
+    <section class="eval-card eval-history-card">
+      <div class="eval-history-head"><h2>Cumulative P&amp;L without fees</h2><strong id="evalHistoryGrossTotal"></strong></div>
+      <div class="eval-history-plot" id="evalHistoryGross"></div>
+    </section>
+    <section class="eval-card eval-history-card">
+      <div class="eval-history-head"><h2>Cumulative P&amp;L with fees</h2><strong id="evalHistoryNetTotal"></strong></div>
+      <div class="eval-history-plot" id="evalHistoryNet"></div>
+    </section>
   </div>
   <p class="eval-note" id="evalMethod"></p>
 </section>
@@ -328,6 +348,96 @@ function evalTradeRows(trades, winning, swing, hasEquity) {
   return total;
 }
 
+function evalHistoryPoints(trades, field) {
+  if (trades.some(trade => !Number.isFinite(trade[field]))) return [];
+  let cents = 0;
+  return trades.map(trade => ({
+    closed: trade.closed,
+    total: (cents += Math.round(trade[field] * 100)) / 100
+  }));
+}
+
+function renderEvalHistory(trades) {
+  const closed = trades.filter(trade => trade.closed);
+  const ordered = closed.length === trades.length
+    ? closed.sort((a, b) => a.closed.localeCompare(b.closed)) : [];
+  const gross = evalHistoryPoints(ordered, 'gross');
+  const net = evalHistoryPoints(ordered, 'historyNet');
+  let min = 0;
+  let max = 0;
+  for (const {total} of [...gross, ...net]) {
+    min = Math.min(min, total);
+    max = Math.max(max, total);
+  }
+  const roughStep = (max - min || 5) / 5;
+  const magnitude = 10 ** Math.floor(Math.log10(roughStep));
+  const step = magnitude * [1, 2, 5, 10].find(n => n * magnitude >= roughStep);
+  const firstTick = Math.floor(min / step);
+  const lastTick = Math.max(1, Math.ceil(max / step));
+  const noTrades = !trades.length ? 'No closed trades in this selection.' : '';
+  const noOrder = !ordered.length ? 'Closing timestamps are required for every selected trade.' : '';
+  drawEvalHistory('evalHistoryGross', gross, firstTick, lastTick, step,
+    noTrades || noOrder || 'Gross P&L is missing for some selected trades.');
+  drawEvalHistory('evalHistoryNet', net, firstTick, lastTick, step,
+    noTrades || noOrder || 'After-fee P&L is unavailable for some selected trades. Load a file with after-fee results or trade-level fees for the full selection.');
+}
+
+function drawEvalHistory(id, points, firstTick, lastTick, step, emptyMessage) {
+  const container = $(id);
+  const summary = $(id + 'Total');
+  container.replaceChildren();
+  summary.textContent = '';
+  summary.classList.remove('pos', 'neg');
+  if (!points.length) {
+    container.textContent = emptyMessage;
+    return;
+  }
+
+  const last = points.at(-1);
+  summary.textContent = evalMoney(last.total);
+  summary.classList.add(last.total < 0 ? 'neg' : 'pos');
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 640 290');
+  svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', 'Cumulative P&L over ' + points.length + ' closed trades, ending at ' + evalMoney(last.total));
+  const plot = {left:83, right:624, top:12, bottom:250};
+  const y = value => plot.bottom - (value / step - firstTick) / (lastTick - firstTick) * (plot.bottom - plot.top);
+  const zero = y(0);
+  const slot = (plot.right - plot.left) / points.length;
+
+  function append(tag, attrs, label, parent = svg) {
+    const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+    if (label) node.textContent = label;
+    parent.append(node);
+    return node;
+  }
+
+  for (let tick = firstTick; tick <= lastTick; tick++) {
+    const value = tick * step;
+    const at = y(value);
+    append('line', {x1:plot.left, x2:plot.right, y1:at, y2:at,
+      class:tick === 0 ? 'eval-history-zero' : 'eval-history-grid'});
+    append('text', {x:plot.left - 8, y:at, 'text-anchor':'end', 'dominant-baseline':'middle'}, evalMoney(value));
+  }
+  append('line', {x1:plot.left, x2:plot.left, y1:plot.top, y2:plot.bottom, class:'eval-history-zero'});
+  const width = Math.min(slot * 0.74, 28);
+  points.forEach((point, i) => {
+    const at = y(point.total);
+    const bar = append('rect', {
+      x:plot.left + (i + 0.5) * slot - width / 2,
+      y:Math.min(zero, at),
+      width,
+      height:Math.max(1, Math.abs(zero - at)),
+      class:point.total < 0 ? 'eval-history-loss' : 'eval-history-gain'
+    });
+    append('title', {}, 'Trade ' + (i + 1) + ' · ' + point.closed + ' · ' + evalMoney(point.total), bar);
+  });
+  append('text', {x:plot.left, y:276}, 'Trade 1');
+  if (points.length > 1) append('text', {x:plot.right, y:276, 'text-anchor':'end'}, 'Trade ' + points.length);
+  container.append(svg);
+}
+
 function renderEvaluation() {
   const stage = $('evalStage');
   const selectedStage = stage.value;
@@ -345,10 +455,15 @@ function renderEvaluation() {
     if (usable.length && usable.length === row.trades) completeDays++;
     return usable.map(t => ({
       gross:t.grossPnl, net:t.netPnl, fees:t.fees, quantity:t.quantity,
+      historyNet:Number.isFinite(t.fees)
+        ? Number.isFinite(t.netPnl) ? t.netPnl : t.grossPnl + t.fees
+        : Number.isFinite(t.netPnl) && (!Number.isFinite(t.grossPnl) || t.netPnl !== t.grossPnl)
+          ? t.netPnl : null,
       hold:evalHoldSeconds(row.tradeDate, t),
       closed:evalTime.test(t.time) ? row.tradeDate + ' ' + t.time : null
     }));
   });
+  renderEvalHistory(trades);
   const allGross = trades.every(t => Number.isFinite(t.gross));
   const allNet = trades.every(t => Number.isFinite(t.net) && (Number.isFinite(t.fees) || !Number.isFinite(t.gross)));
   for (const t of trades) {
